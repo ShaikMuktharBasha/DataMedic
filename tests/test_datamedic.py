@@ -8,6 +8,7 @@ from backend import session
 from backend.data import MAX_BYTES
 from backend.evaluate import evaluate
 from backend.main import app
+from backend.redis_sessions import pack, unpack
 
 
 @pytest.fixture
@@ -126,3 +127,25 @@ def test_formula_and_html_escape(client):
     result = client.get("/api/export/xlsx", headers=headers)
     cell = load_workbook(io.BytesIO(result.content)).active["A2"]
     assert cell.data_type == "s"
+
+
+def test_shared_session_round_trip_preserves_preview_and_restore(client):
+    data = client.post("/api/sample").json()
+    headers = {"X-Dataset": data["id"]}
+    dataset = session.SESSIONS[data["id"]]
+    assert unpack(pack(dataset), session.Dataset).current[0].equals(dataset.original[0])
+    preview = client.post("/api/clean/preview", headers=headers, json={"actions": [
+        {"kind": "deduplicate"}, {"kind": "convert", "column": "order_value", "target": "Number"}
+    ]}).json()
+    restored = unpack(pack(dataset), session.Dataset)
+    restored.expires = dataset.expires
+    assert restored.pending[0] == preview["token"]
+    assert restored.current is restored.original
+    session.SESSIONS[data["id"]] = restored
+    applied = client.post("/api/clean/apply", headers=headers, json={"token": preview["token"]})
+    assert applied.status_code == 200
+    assert applied.json()["profile"] == preview["after"]
+    rollback = unpack(pack(restored), session.Dataset)
+    rollback.expires = restored.expires
+    session.SESSIONS[data["id"]] = rollback
+    assert client.post("/api/clean/undo", headers=headers).json()["profile"] == data["profile"]

@@ -75,6 +75,8 @@ npm run build
 
 ## Deploy
 
+For Vercel, link the repository root to one project. `vercel.json` routes the Vite dashboard and FastAPI service through the same domain. Connect an expiring Redis store using the Marketplace integration or configure a TLS connection string in `KV_URL` or `REDIS_URL`. Store a generated Fernet key in the sensitive environment variable `DATAMEDIC_SESSION_KEY`. Sessions, pending previews, and undo history are encrypted before storage and expire after 30 minutes of inactivity by default. Vercel uploads are capped at 4 MiB to fit function request limits.
+
 Connect a Git repository containing this project to [Render Blueprints](https://render.com/docs/infrastructure-as-code) and apply `render.yaml`. The Docker image builds and serves the UI and API together. Render checks `/api/health`. The Blueprint configures one free instance. For a local container, run `docker build -t datamedic .` and `docker run --rm -p 8000:8000 datamedic`.
 
 Sessions live in one process, expire after 30 minutes of inactivity by default, and are lost on restart. Capacity pressure evicts the oldest inactive session. Keep a single instance and worker. The default upload limit is 5 MiB, 10,000 rows and 60 columns, with UTF-8 comma-delimited CSV and the first worksheet of XLSX supported. Public deployment has no user accounts. Use a private deployment or an access-controlled gateway for organizational data.

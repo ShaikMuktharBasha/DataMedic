@@ -1,12 +1,11 @@
 import asyncio
 import contextlib
-import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -16,8 +15,8 @@ from .cleaning import Action, clean, summarize_changes
 from .data import MAX_BYTES, SAMPLE, formatted, load_sample, parse_file, profile, records
 from .ml import detect
 
-DatasetKey = Annotated[str, Header(alias="X-Dataset", min_length=32, max_length=32)]
-OptionalKey = Annotated[str | None, Header(alias="X-Dataset", max_length=32)]
+DatasetKey = Annotated[str, Header(alias="X-Dataset", pattern=r"^[a-f0-9]{32}$")]
+OptionalKey = Annotated[str | None, Header(alias="X-Dataset", pattern=r"^[a-f0-9]{32}$")]
 
 
 def prune_sessions():
@@ -57,15 +56,6 @@ async def bad_input(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=422)
 
 
-def get_dataset(key):
-    session.prune()
-    ds = session.SESSIONS.get(key)
-    if ds is None:
-        raise HTTPException(404, "This dataset has expired. Load the sample or upload your file again.")
-    ds.expires = time.monotonic() + session.TTL
-    return ds
-
-
 @app.get("/api/health")
 def health():
     return {"status": "ok", "maxUploadBytes": MAX_BYTES}
@@ -102,14 +92,13 @@ async def upload(request: Request, filename: Annotated[str, Query(min_length=1, 
 
 @app.get("/api/dataset")
 def snapshot(key: DatasetKey):
-    with session.LOCK:
-        return get_dataset(key).state()
+    with session.lookup(key) as ds:
+        return ds.state()
 
 
 @app.delete("/api/dataset", status_code=204)
 def delete(key: DatasetKey):
-    with session.LOCK:
-        session.SESSIONS.pop(key, None)
+    session.delete(key)
 
 
 @app.get("/api/rows")
@@ -118,8 +107,7 @@ def list_rows(key: DatasetKey, q: Annotated[str, Query(max_length=250)] = "",
               issue: Literal["all", "missing", "duplicates", "invalid", "isolation", "lof"] = "all",
               sort: Annotated[str, Query(max_length=150)] = "", direction: Literal["asc", "desc"] = "asc",
               page: Annotated[int, Query(ge=1)] = 1, size: Annotated[int, Query(ge=1, le=100)] = 20):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key) as ds:
         source, schema = ds.current
         df = source
         if issue == "missing":
@@ -158,8 +146,7 @@ class DetectionRequest(BaseModel):
 
 @app.post("/api/detect")
 def rerun(key: DatasetKey, body: DetectionRequest):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key, write=True) as ds:
         ds.detection = detect(*ds.current, body.sensitivity)
         ds.sensitivity = body.sensitivity
         ds.pending = None
@@ -172,8 +159,7 @@ class PreviewRequest(BaseModel):
 
 @app.post("/api/clean/preview")
 def preview(key: DatasetKey, body: PreviewRequest):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key, write=True) as ds:
         approved = {r["id"] for model in ds.detection["models"].values() for r in model["rows"]}
         updated = clean(*ds.current, body.actions, approved)
         token = uuid.uuid4().hex
@@ -190,8 +176,7 @@ class ApplyRequest(BaseModel):
 
 @app.post("/api/clean/apply")
 def apply(key: DatasetKey, body: ApplyRequest):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key, write=True) as ds:
         if not ds.pending or ds.pending[0] != body.token:
             raise HTTPException(409, "Preview the current changes before applying.")
         if ds.pending[2] and not body.approveRemoval:
@@ -203,8 +188,7 @@ def apply(key: DatasetKey, body: ApplyRequest):
 
 @app.post("/api/clean/{operation}")
 def restore(key: DatasetKey, operation: Literal["undo", "reset"]):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key, write=True) as ds:
         if operation == "undo":
             if not ds.history:
                 raise HTTPException(409, "No cleaning changes to undo.")
@@ -219,15 +203,18 @@ def restore(key: DatasetKey, operation: Literal["undo", "reset"]):
 
 @app.get("/api/export/{kind}")
 def download(key: DatasetKey, kind: Literal["csv", "xlsx", "html"]):
-    with session.LOCK:
-        ds = get_dataset(key)
+    with session.lookup(key) as ds:
         if kind == "html":
             value, media = export.report(ds), "text/html"
         elif kind == "csv":
             value, media = export.csv(ds.current[0]), "text/csv"
         else:
             value, media = export.xlsx(ds.current[0]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        return Response(value, media_type=media, headers={"Content-Disposition": f'attachment; filename="datamedic.{"report.html" if kind == "html" else kind}"'})
+    data = value.encode() if isinstance(value, str) else value
+    chunks = (data[i:i + 128 * 1024] for i in range(0, len(data), 128 * 1024))
+    return StreamingResponse(chunks, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="datamedic.{"report.html" if kind == "html" else kind}"',
+    })
 
 
 DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
 
-MAX_BYTES = int(os.getenv("DATAMEDIC_MAX_MB", "5")) * 1024**2
+MAX_BYTES = int(os.getenv("DATAMEDIC_MAX_MB", "4" if os.getenv("VERCEL") else "5")) * 1024**2
 MAX_ROWS = 10_000
 MAX_COLS = 60
 MAX_CELL = 4096
@@ -154,7 +154,7 @@ def profile(df, schema):
                     distribution.append({"label": f"> {end*scale:.4g}", "count": int((normalized > end).sum())})
             specs = {"median": float(np.median(normalized) * scale), "min": low, "max": high}
         elif kind != "Number":
-            distribution = [{"label": str(key), "count": int(count)}
+            distribution = [{"label": str(key) if len(str(key)) <= 160 else str(key)[:159] + "…", "count": int(count)}
                             for key, count in parsed.value_counts().head(10).items()]
         unique = int(source.nunique())
         columns.append({"name": name, "type": kind, "missing": missing, "invalid": invalid,
