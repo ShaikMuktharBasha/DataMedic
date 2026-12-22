@@ -2,6 +2,8 @@
 
 DataMedic profiles spreadsheet data, runs two unsupervised anomaly detectors, and previews cleaning changes before committing them. The React dashboard and FastAPI service run on a single origin in production.
 
+[Open the live DataMedic dashboard](https://datamedic-mu.vercel.app)
+
 ## Run locally
 
 Use Python 3.11+ and Node.js 22. From the project root:
