@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+services:
+  - type: web
+    name: datamedic
+    runtime: docker
+    plan: free
+    numInstances: 1
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATAMEDIC_TTL_SECONDS
+        value: "1800"
+      - key: DATAMEDIC_MAX_SESSIONS
+        value: "4"
